@@ -45,7 +45,7 @@ The system follows a modular architecture consisting of:
 ### Architecture Diagram
 > Replace the image below with your actual architecture or workflow diagram.
 
-![PakLegal AI Architecture](assets/architecture.png)
+![PakLegal AI Architecture](assets/architectural_diagram.png)
 
 ---
 
