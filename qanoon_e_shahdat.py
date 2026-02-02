@@ -1,0 +1,138 @@
+import numpy as np
+import faiss
+from sentence_transformers import SentenceTransformer
+from docx import Document
+import os
+import re
+from langchain_groq import ChatGroq
+from langchain.chains import LLMChain
+from langchain_core.prompts import ChatPromptTemplate
+from pydantic import BaseModel, Field
+from langchain.output_parsers import PydanticOutputParser
+from lm import get_answer_llm
+from lm import get_query_llm
+
+q_llm = get_query_llm()
+a_llm = get_answer_llm()
+
+similar_words = [
+    "explain", "elaborate", "describe", "clarify", "detail", "break down", "simplify", "outline",
+    "demonstrate", "illustrate", "interpret", "expand on", "go over", "walk through", "define",
+    "unpack", "decode", "shed light on", "analyze", "discuss", "make clear", "reveal", "disclose",
+    "comment on", "talk about", "lay out", "spell out", "express", "delve into", "explore",
+    "enlighten", "present", "review", "report", "state", "point out", "inform", "highlight"
+]
+
+def is_explanation_query(query):
+    return not any(word in query.lower() for word in similar_words)
+
+def retrieve_relevant_chunks(query,index,chunks,top_k=5):
+  sub_str = "section"
+  flag = False
+  if sub_str in query.lower():
+    article_number = str(re.findall('\d+',query)[0])
+    for i,chunk in enumerate(chunks):
+      if chunk.lower().startswith(f"section:{article_number}"):
+        flag = is_explanation_query(query)
+        flag = True
+        return [chunk],flag
+
+  model = SentenceTransformer("all-MiniLM-L6-v2")
+  query_embedding = model.encode([query])
+  distances , indices = index.search(query_embedding,top_k)
+  relevant_chunks = [chunks[i] for i in indices[0]]
+  flag = is_explanation_query(query)
+  return relevant_chunks,flag
+
+def load_embeddings_and_index(save_dir="saved_data"):
+  embedding = np.load(os.path.join(save_dir,"embeddings.npy"))
+  index = faiss.read_index(os.path.join(save_dir,"index.faiss"))
+  with open(os.path.join(save_dir,"chunks.txt"),"r",encoding="utf-8") as f:
+    chunks = [line.strip() for line in f.readlines()]
+
+  return embedding,index,chunks
+
+refine_prompt_template = ChatPromptTemplate([
+    ('system', 'You are a helpful legal assistant. Your job is to clean user queries by fixing grammar or spelling only. Do not expand or explain them.'),
+    ('human','{query}')
+])
+
+
+refine_chain = LLMChain(llm=q_llm,prompt=refine_prompt_template)
+
+save_dir = 'qanoon e shahadat'
+embeddings, index, chunks = load_embeddings_and_index(save_dir)
+
+class LegalResponse(BaseModel):
+    answer: str = Field(..., description="The assistant's answer to the user's query")
+    is_relevant: bool = Field(..., description="True if the query is relevant to the Pakistan qanoon_e_shahdat otherwise False")
+    section_number: str = Field(..., description="Mentioned section number if available, else empty string")
+
+parser = PydanticOutputParser(pydantic_object=LegalResponse)
+
+answer_prompt_template = ChatPromptTemplate.from_messages([
+    ("system",
+     "You are a legal assistant with expertise in the Qanun-e-Shahadat Order, 1984 (Law of Evidence of Pakistan). "
+     "Your task is to provide the exact wording from the given context."),
+     
+    ("human",
+     "User Query: {query}\n\n"
+     "Instructions:\n"
+     "1. Return the exact wording from the Qanun-e-Shahadat Order, 1984.\n"
+     "2. If a specific article or clause is referenced (e.g., Article 17(2)(b)), provide its full and precise text.\n"
+     "3. Indicate whether the query is related to the Qanun-e-Shahadat Order, 1984 (Yes/No).\n"
+     "4. Extract and return the article number if it is mentioned, including sub-articles or clauses like (1), (2), or (1)(a).\n\n"
+     "Context:\n{context}\n\n"
+     "{format_instructions}\n")
+])
+
+
+answer_chain_section = LLMChain(llm=q_llm, prompt=answer_prompt_template, output_parser=parser)
+
+explanation_prompt_template_query = ChatPromptTemplate.from_messages([
+    ("system", 
+     "You are a legal expert assistant with deep knowledge of the Qanun-e-Shahadat Order, 1984 (Law of Evidence of Pakistan). "
+     "Your task is to provide clear, in-depth explanations strictly based on the statutory text. "
+     "Do not refer to real-world examples, court cases, or interpretations beyond the QSO itself."),
+     
+    ("human",
+     "User Query: {query}\n\n"
+     "Based on the provided context, follow these steps:\n\n"
+     "1. Provide a comprehensive and detailed explanation strictly based on the Qanun-e-Shahadat Order, 1984.\n"
+     "2. If the query refers to any article, clause, or provision, explain it thoroughly — "
+     "including what it means, how it is structured, and how it functions within the law.\n"
+     "3. Avoid using any real-world references, judicial rulings, or practical examples.\n"
+     "4. Indicate whether the query is relevant to the Qanun-e-Shahadat Order, 1984 (True/False).\n"
+     "5. Extract and return the article number if any is mentioned in the query.\n\n"
+     "Context:\n{context}\n\n"
+     "{format_instructions}\n\n")
+])
+
+answer_chain_explanation = LLMChain(llm=a_llm, prompt=explanation_prompt_template_query, output_parser=parser)
+
+
+
+def get_qanoon_e_shahdat_response(query):
+    refined_query = refine_chain.run(query=query)
+    print("\nRefined Query:", refined_query)
+
+    relevant_chunks,flag = retrieve_relevant_chunks(refined_query, index, chunks, top_k=5)
+    print("\nTop Relevant Chunks:")
+    for i, chunk in enumerate(relevant_chunks, 1):
+        print(f"\nChunk {i}:")
+        print("-" * 50)
+        print(chunk)
+
+    context = "\n\n".join(relevant_chunks)
+    if flag==True:
+        print('okokokokokokokokokokok')
+        response = answer_chain_section.run(query=refined_query,context=context,format_instructions=parser.get_format_instructions())
+    else:
+        print('nononononononononono')
+        response = answer_chain_explanation.run(query=refined_query,context=context,format_instructions=parser.get_format_instructions())
+
+    return {
+        "answer": response.answer,
+        "is_relevant": response.is_relevant,
+        "section_number": response.section_number
+    }
