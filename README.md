@@ -1,5 +1,6 @@
 # PakLegal AI 🇵🇰⚖️  
 ### Pakistan’s Intelligent Law and Order Assistant
+![PakLegal AI Architecture](assets/pic.png)
 
 PakLegal AI is a **domain-specific AI-powered legal assistant** designed to provide **accurate, reliable, and constitutionally grounded legal information** related to Pakistani law.  
 Unlike general-purpose chatbots, PakLegal AI focuses on **precision, legal authenticity, and trusted sources**, especially the **Constitution of Pakistan**.
